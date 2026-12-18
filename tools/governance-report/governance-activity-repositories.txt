@@ -1,0 +1,6 @@
+# Human OSPO commits and governance-only file changes count as activity here.
+archetypes
+private-repository-archetypes
+ospo-resources
+ndt-overwatch
+private-ospo-resources

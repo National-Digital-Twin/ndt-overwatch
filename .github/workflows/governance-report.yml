@@ -1,0 +1,336 @@
+# SPDX-License-Identifier: Apache-2.0
+# Crown Copyright 2026. Developed by the National Digital Twin Programme and legally attributed to the UK's Department for Business, Innovation, Science and Trade (BIST).
+
+# Organisation-wide report hosted in ndt-overwatch, not synchronised into target repositories.
+
+name: OSPO governance report
+
+on:
+  push:
+    branches:
+      - feature/governance-report
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      scan_branch:
+        description: Repository governance badges are based on develop for now
+        type: choice
+        options:
+          - develop
+        default: develop
+        required: true
+      excluded_repos:
+        description: Repository names to exclude (commas or spaces); defaults to GOVERNANCE_EXCLUDED_REPOS variable
+        type: string
+        required: false
+      human_pr_days:
+        description: Days a human PR can stay open before it is reported
+        type: number
+        default: 30
+      dependabot_pr_days:
+        description: Days a Dependabot PR can stay open before it is reported
+        type: number
+        default: 14
+      dormant_days:
+        description: Days without non-bot activity before a repository is flagged as dormant
+        type: number
+        default: 180
+      release_days:
+        description: Days of releases to check for an SBOM asset
+        type: number
+        default: 90
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ospo-governance-report
+  cancel-in-progress: false
+
+jobs:
+  governance-report:
+    # Do not start a scan on a ref that is not allowed to publish its history.
+    if: ${{ github.ref == 'refs/heads/feature/governance-report' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get repository reader token
+        id: reader_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.NDTP_REPOSITORY_READER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NDTP_REPOSITORY_READER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Get pull request token
+        id: pr_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.NDTP_PULL_REQUEST_CONTROLLER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NDTP_PULL_REQUEST_CONTROLLER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-pull-requests: write
+
+      - name: Get repository settings token
+        id: settings_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.NDTP_REPOSITORY_WRITER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NDTP_REPOSITORY_WRITER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: write
+
+      - name: Checkout OSPO policies and checklists
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ospo-resources
+          ref: develop
+          token: ${{ steps.reader_token.outputs.token }}
+          path: ospo-resources
+
+      - name: Checkout develop OSPO workflow baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ospo-resources
+          ref: develop
+          token: ${{ steps.reader_token.outputs.token }}
+          path: ospo-workflows
+
+      - name: Install Conftest
+        env:
+          CONFTEST_VERSION: '0.71.1'
+          CONFTEST_SHA256: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+        run: |
+          set -euo pipefail
+          file="conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          curl --proto '=https' --fail -sSL -o "$RUNNER_TEMP/$file" \
+            "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/${file}"
+          echo "${CONFTEST_SHA256}  $RUNNER_TEMP/$file" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" conftest
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Scheduled runs post PR reminders; manual runs only report.
+      - name: Generate governance report
+        env:
+          GH_TOKEN: ${{ steps.reader_token.outputs.token }}
+          PR_TOKEN: ${{ steps.pr_token.outputs.token }}
+          SETTINGS_TOKEN: ${{ steps.settings_token.outputs.token }}
+          REMINDER_AUTHOR: ${{ steps.pr_token.outputs.app-slug }}[bot]
+          HUMAN_PR_DAYS: ${{ github.event.inputs.human_pr_days || '30' }}
+          DEPENDABOT_PR_DAYS: ${{ github.event.inputs.dependabot_pr_days || '14' }}
+          DORMANT_DAYS: ${{ github.event.inputs.dormant_days || '180' }}
+          RELEASE_DAYS: ${{ github.event.inputs.release_days || '90' }}
+          EXCLUDED_REPOS: ${{ github.event.inputs.excluded_repos || vars.GOVERNANCE_EXCLUDED_REPOS || '' }}
+          STATUS_ICON_REF: ${{ github.ref_name }}
+          SCAN_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.scan_branch || 'develop' }}
+        run: |
+          set -euo pipefail
+          args=(
+            --human-pr-days "$HUMAN_PR_DAYS"
+            --dependabot-pr-days "$DEPENDABOT_PR_DAYS"
+            --dormant-days "$DORMANT_DAYS"
+            --release-days "$RELEASE_DAYS"
+            --exclude-repos "$EXCLUDED_REPOS"
+            --scan-branch "$SCAN_BRANCH"
+            --output-dir governance-report
+          )
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            args+=(--post-reminders --reminder-author "$REMINDER_AUTHOR")
+          fi
+          python3 tools/governance-report/governance_report.py --source-root ospo-resources --workflow-source-root ospo-workflows "${args[@]}"
+
+      - name: Generate repository status badges
+        run: |
+          set -euo pipefail
+          python3 tools/governance-report/repository_badges.py \
+            --report governance-report/report.json \
+            --output-dir governance-badges
+
+      - name: Upload repository badges
+        if: success()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: repository-badges
+          path: governance-badges/
+          retention-days: 90
+          if-no-files-found: error
+
+      # Every completed scan gets history, including push and manual runs before cron is active.
+      - name: Prepare frozen public governance overview
+        env:
+          HISTORY_REPOSITORY: ${{ github.repository }}
+          HISTORY_RUN_ID: ${{ github.run_id }}
+          HISTORY_RUN_ATTEMPT: ${{ github.run_attempt }}
+          HISTORY_SOURCE_SHA: ${{ github.sha }}
+          HISTORY_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          python3 tools/governance-report/governance_history.py prepare \
+            --report governance-report/report.json \
+            --badges-dir governance-badges \
+            --output-dir governance-history \
+            --repository "$HISTORY_REPOSITORY" \
+            --run-id "$HISTORY_RUN_ID" \
+            --run-attempt "$HISTORY_RUN_ATTEMPT" \
+            --source-sha "$HISTORY_SOURCE_SHA" \
+            --event "$HISTORY_EVENT"
+
+      - name: Upload public governance history only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: governance-history
+          path: governance-history/
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload governance report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: governance-report
+          path: governance-report/
+          retention-days: 90
+          if-no-files-found: ignore
+
+  publish-governance-badges:
+    needs: governance-report
+    if: ${{ always() && !cancelled() && needs.governance-report.result == 'success' && (github.ref == 'refs/heads/feature/governance-report' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download repository badges only
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: repository-badges
+          path: ${{ runner.temp }}/repository-badges
+
+      - name: Publish SVGs to the badge-only branch
+        env:
+          PUBLISH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ github.ref }}
+          SOURCE_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BADGE_SOURCE: ${{ runner.temp }}/repository-badges
+        run: |
+          set -euo pipefail
+          case "$SOURCE_REF" in
+            refs/heads/main|refs/heads/feature/governance-report) ;;
+            *) echo 'Refusing to publish badges from an unsupported source branch.' >&2; exit 1 ;;
+          esac
+          source_branch="${SOURCE_REF#refs/heads/}"
+          auth="$(printf 'x-access-token:%s' "$PUBLISH_TOKEN" | base64 --wrap=0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+
+          repository_url="https://github.com/${GITHUB_REPOSITORY}.git"
+          current_source_sha="$(git ls-remote "$repository_url" "refs/heads/${source_branch}" | cut -f1)"
+          if [[ "$current_source_sha" != "$SOURCE_SHA" ]]; then
+            echo 'Source branch moved during the scan; skipping outdated badge publication.'
+            exit 0
+          fi
+
+          if [[ ! -d "$BADGE_SOURCE/repositories" ]]; then
+            echo 'Repository badge artifact is missing its repositories directory.' >&2
+            exit 1
+          fi
+          unexpected_file="$(find "$BADGE_SOURCE/repositories" -type f ! -name '*.svg' -print -quit)"
+          if [[ -n "$unexpected_file" ]]; then
+            echo 'Refusing to publish a non-SVG repository badge artifact.' >&2
+            exit 1
+          fi
+
+          publish_dir="$RUNNER_TEMP/governance-badges-repository"
+          mkdir -p "$publish_dir"
+          git -C "$publish_dir" init --quiet --initial-branch=sync/governance-badges
+          git -C "$publish_dir" config user.name 'github-actions[bot]'
+          git -C "$publish_dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$publish_dir" remote add origin "$repository_url"
+          if git -C "$publish_dir" ls-remote --exit-code origin refs/heads/sync/governance-badges >/dev/null 2>&1; then
+            git -C "$publish_dir" fetch --no-tags origin refs/heads/sync/governance-badges
+            git -C "$publish_dir" switch --quiet --force-create sync/governance-badges FETCH_HEAD
+          fi
+
+          rm -rf -- "$publish_dir/repositories"
+          mkdir -p "$publish_dir/.github/badges"
+          for name in ospo-compliance develop-activity last-checked; do
+            rm -f -- "$publish_dir/.github/badges/$name.svg"
+          done
+          cp -a -- "$BADGE_SOURCE/repositories" "$publish_dir/repositories"
+          git -C "$publish_dir" add -A -- repositories .github/badges
+          if git -C "$publish_dir" diff --cached --quiet; then
+            echo 'Repository governance badges are unchanged.'
+            exit 0
+          fi
+          git -C "$publish_dir" commit --quiet -m 'chore(OSPO): refresh repository governance badges'
+          git -C "$publish_dir" push origin HEAD:refs/heads/sync/governance-badges
+
+  publish-governance-history:
+    needs: governance-report
+    if: ${{ always() && !cancelled() && needs.governance-report.result == 'success' && (github.ref == 'refs/heads/feature/governance-report' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout history publishing code from the scan commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download public governance history only
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: governance-history
+          path: ${{ runner.temp }}/governance-history
+
+      # The workflow-level concurrency group serializes archive writers. Unlike live badges,
+      # historical snapshots remain useful even if the source branch has since moved.
+      - name: Append snapshot to governance history branch
+        env:
+          PUBLISH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$SOURCE_REF" in
+            refs/heads/main|refs/heads/develop|refs/heads/feature/governance-report) ;;
+            *) echo 'Refusing to archive from an unsupported source branch.' >&2; exit 1 ;;
+          esac
+          auth="$(printf 'x-access-token:%s' "$PUBLISH_TOKEN" | base64 --wrap=0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+
+          publish_dir="$RUNNER_TEMP/governance-history-repository"
+          mkdir -p "$publish_dir"
+          git -C "$publish_dir" init --quiet --initial-branch=sync/governance-history
+          git -C "$publish_dir" config user.name 'github-actions[bot]'
+          git -C "$publish_dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$publish_dir" remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          history_ref="$(git -C "$publish_dir" ls-remote --heads origin refs/heads/sync/governance-history)"
+          if [[ -n "$history_ref" ]]; then
+            git -C "$publish_dir" fetch --no-tags origin refs/heads/sync/governance-history
+            git -C "$publish_dir" switch --quiet --force-create sync/governance-history FETCH_HEAD
+          fi
+
+          python3 tools/governance-report/governance_history.py append \
+            --snapshot-dir "$RUNNER_TEMP/governance-history" \
+            --archive-dir "$publish_dir"
+          git -C "$publish_dir" add -- README.md snapshots
+          if git -C "$publish_dir" diff --cached --quiet; then
+            echo 'This governance snapshot is already archived unchanged.'
+            exit 0
+          fi
+          git -C "$publish_dir" commit --quiet \
+            -m "chore(OSPO): archive governance scan ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT}"
+          git -C "$publish_dir" push origin HEAD:refs/heads/sync/governance-history
