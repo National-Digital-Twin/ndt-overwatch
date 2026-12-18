@@ -46,7 +46,8 @@ STATUS_COLORS = {OK: '#1a7f37', WARN: '#9a6700', FAIL: '#cf222e', NA: '#6e7781',
 STATUS_ICON_REF = os.environ.get('STATUS_ICON_REF') or 'main'
 if not re.fullmatch(r'[A-Za-z0-9._/-]+', STATUS_ICON_REF) or '..' in STATUS_ICON_REF:
     raise SystemExit(f'Invalid STATUS_ICON_REF: {STATUS_ICON_REF!r}')
-STATUS_ICON_REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or 'National-Digital-Twin/ndt-overwatch'
+# GitHub Actions sets GITHUB_REPOSITORY; local runs get placeholder icon links.
+STATUS_ICON_REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or 'local/ndt-overwatch'
 if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+', STATUS_ICON_REPOSITORY) or '..' in STATUS_ICON_REPOSITORY:
     raise SystemExit(f'Invalid GITHUB_REPOSITORY: {STATUS_ICON_REPOSITORY!r}')
 STATUS_BADGE_BASE_URL = (

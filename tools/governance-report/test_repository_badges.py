@@ -41,7 +41,7 @@ def make_repository(name='public-repo', visibility='public'):
 
 def make_report(repositories=None, completed_at=NOW):
     return {
-        'organisation': 'National-Digital-Twin',
+        'organisation': 'Example-Org',
         'completed_at': timestamp(completed_at) if isinstance(completed_at, datetime) else completed_at,
         'parameters': {'dormant_days': 180},
         'repositories': repositories if repositories is not None else [make_repository()],

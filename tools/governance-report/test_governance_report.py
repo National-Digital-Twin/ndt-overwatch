@@ -251,7 +251,7 @@ class ActivityTests(unittest.TestCase):
         with patch.object(gr, 'gh_api') as api:
             for node in (
                 commit(1, login='dependabot[bot]', message='build(deps): update'),
-                commit(1, login='ndtp-repository-writer[bot]', message='feat(OSPO): sync'),
+                commit(1, login='repository-writer[bot]', message='feat(OSPO): sync'),
                 {**commit(1, message='feat(OSPO): merge'), 'parents': {'totalCount': 2}},
             ):
                 self.assertFalse(scanner.commit_counts_as_activity('Org/ospo-resources', node))
@@ -395,7 +395,7 @@ class ActivityTests(unittest.TestCase):
         return {'develop': history, 'defaultBranchRef': {'target': {'history': {'nodes': []}}}, 'refs': {'nodes': list(refs)}}
 
     def test_only_bot_commits_is_dormant(self):
-        nodes = [commit(5, 'dependabot[bot]', None), commit(6, 'x', 'ndtp-ospo-automation[bot]')]
+        nodes = [commit(5, 'dependabot[bot]', None), commit(6, 'x', 'ospo-automation[bot]')]
         refs = [{'name': 'dependabot/npm/x', 'target': commit(1)}, {'name': 'feature/old', 'target': commit(200)}]
         self.assertEqual(gr.check_activity(self.activity(nodes, refs), NOW, 180)['status'], gr.WARN)
 
@@ -751,7 +751,8 @@ class OtherCheckTests(unittest.TestCase):
         self.assertEqual([repo['name'] for repo in active], ['keep'])
         self.assertEqual(excluded, ['.github', 'repo-a', 'repo-b', 'repo-c'])
         self.assertEqual(skipped, [])
-        self.assertEqual(gr.parse_args(['--org', 'org', '--exclude-repos', 'a,b']).exclude_repos, {'.github', 'a', 'b'})
+        self.assertEqual(gr.parse_args(['--org', 'org', '--exclude-repos', 'a,b']).exclude_repos,
+                         gr.load_exclusions(gr.DEFAULT_EXCLUSIONS_FILE, 'org') | {'a', 'b'})
 
     def test_exclusion_file_comments_case_and_duplicates(self):
         with tempfile.TemporaryDirectory() as directory:

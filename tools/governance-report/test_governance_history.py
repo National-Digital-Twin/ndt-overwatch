@@ -23,7 +23,7 @@ def make_repository(name='public_repo', visibility='public'):
 
 
 def make_report():
-    return {'organisation': 'National-Digital-Twin', 'completed_at': '2026-11-06T12:00:00Z',
+    return {'organisation': 'Example-Org', 'completed_at': '2026-11-06T12:00:00Z',
             'parameters': {'dormant_days': 180, 'scan_branch': 'develop'},
             'repositories': [make_repository(), make_repository('private-project', 'private'),
                              make_repository('internal-project', 'internal')],
@@ -49,7 +49,7 @@ class GovernanceHistoryTests(unittest.TestCase):
                 (directory / filename).write_bytes(b'<svg>exact scan bytes\r\n</svg>\n')
         self.archive = self.root / 'archive'
         self.archive.mkdir()
-        self.metadata = dict(repository='National-Digital-Twin/ndt-overwatch', run_id='123',
+        self.metadata = dict(repository='Example-Org/ndt-overwatch', run_id='123',
                              run_attempt='1', source_sha='a' * 40, event='push')
 
     def prepare(self, output='artifact', report=None, **metadata):
@@ -74,8 +74,8 @@ class GovernanceHistoryTests(unittest.TestCase):
         for label in gh.LABELS:
             self.assertIn(label, markdown)
         for expected in ('2026-11-06T12:00:00Z (UTC)', 'Scan branch: develop', 'a' * 40,
-                         'https://github.com/National-Digital-Twin/public_repo',
-                         'https://github.com/National-Digital-Twin/ndt-overwatch/actions/runs/123/attempts/1',
+                         'https://github.com/Example-Org/public_repo',
+                         'https://github.com/Example-Org/ndt-overwatch/actions/runs/123/attempts/1',
                          'Event: push'):
             self.assertIn(expected, markdown)
         all_output = b'\n'.join(files.values()).decode()
