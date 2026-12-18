@@ -613,6 +613,46 @@ class OtherCheckTests(unittest.TestCase):
             self.assertTrue(scanner.repo_setting('Org/repo-a', state, 'allow_auto_merge'))
         api.assert_called_once_with('repos/Org/repo-a', token='test-writer-token')
 
+    def test_workflow_not_on_default_branch_has_no_run_history(self):
+        scanner = gr.Scanner.__new__(gr.Scanner)
+        not_found = gr.ApiError('runs: gh: Not Found (HTTP 404)')
+
+        def api(endpoint, **kwargs):
+            if endpoint.endswith('/actions/permissions'):
+                return {'enabled': True}
+            if '/runs?' in endpoint:
+                raise not_found
+            return {'total_count': 1, 'workflows': [{'path': '.github/workflows/other.yml'}]}
+
+        with patch.object(gr, 'gh_api', side_effect=api):
+            backmerge = scanner.auto_backmerge('Org/repo-a', {'.github/workflows/auto-back-merge.yml'})
+            auto_merge = scanner.dependabot_auto_merge('Org/repo-a')
+        self.assertEqual((backmerge['status'], backmerge['applicable']), (gr.NA, False))
+        self.assertEqual(backmerge['summary'], 'workflow not yet on default branch')
+        self.assertEqual(auto_merge['status'], gr.OK)
+        self.assertIn('not on the default branch', auto_merge['details'][0])
+
+    def test_registered_or_unverifiable_workflow_404_remains_error(self):
+        scanner = gr.Scanner.__new__(gr.Scanner)
+        not_found = gr.ApiError('runs: gh: Not Found (HTTP 404)')
+        listings = {
+            'registered': {'total_count': 1, 'workflows': [{'path': '.github/workflows/auto-back-merge.yml'}]},
+            'truncated': {'total_count': 150, 'workflows': []},
+            'inaccessible': not_found,
+        }
+        for name, listing in listings.items():
+            def api(endpoint, listing=listing, **kwargs):
+                if endpoint.endswith('/actions/permissions'):
+                    return {'enabled': True}
+                if '/runs?' in endpoint or isinstance(listing, Exception):
+                    raise not_found
+                return listing
+
+            with self.subTest(listing=name), patch.object(gr, 'gh_api', side_effect=api):
+                check = scanner.auto_backmerge('Org/repo-a', {'.github/workflows/auto-back-merge.yml'})
+                self.assertEqual(check['status'], gr.ERROR)
+                self.assertEqual(check['summary'], 'Actions history returned HTTP 404')
+
     def test_unavailable_secret_scan_is_not_a_fatal_processing_error(self):
         repo = {'name': 'repo-a', 'full_name': 'Org/repo-a', 'default_branch': 'main', 'html_url': 'https://example.invalid'}
         for check in (gr.check_secret_scan(0, available=False, reason='GitHub token unavailable'),

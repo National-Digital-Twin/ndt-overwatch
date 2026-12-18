@@ -1002,6 +1002,20 @@ class Scanner:
             raise ApiError(f'repos/{full}/actions/permissions: enabled state unavailable')
         return enabled
 
+    @staticmethod
+    def unregistered_workflow(full, workflow, exc):
+        # GitHub only keeps run history for workflows present on the default branch.
+        if not re.search(r'HTTP 404', str(exc)):
+            return False
+        try:
+            listing = gh_api(f'repos/{full}/actions/workflows?per_page=100')
+        except ApiError:
+            return False
+        workflows = listing.get('workflows') if isinstance(listing, dict) else None
+        if not isinstance(workflows, list) or listing.get('total_count', 0) > len(workflows):
+            return False
+        return f'.github/workflows/{workflow}' not in {item.get('path') for item in workflows}
+
     def auto_backmerge(self, full, paths):
         workflow_path = '.github/workflows/auto-back-merge.yml'
         try:
@@ -1020,6 +1034,13 @@ class Scanner:
         try:
             runs = gh_api(f'repos/{full}/actions/workflows/auto-back-merge.yml/runs?per_page=100')
         except ApiError as exc:
+            if self.unregistered_workflow(full, 'auto-back-merge.yml', exc):
+                return {
+                    **result(NA, 'workflow not yet on default branch', [
+                        f'{workflow_path} is on develop but has no run history until it reaches the default branch.',
+                    ]),
+                    'applicable': False,
+                }
             return actions_history_error(exc)
         return check_auto_backmerge(True, runs.get('workflow_runs', []))
 
@@ -1036,6 +1057,10 @@ class Scanner:
                     break
                 page += 1
         except ApiError as exc:
+            if self.unregistered_workflow(full, workflow, exc):
+                return result(OK, 'no workflow runs recorded', [
+                    f'.github/workflows/{workflow} is not on the default branch, so no runs have been recorded.',
+                ])
             return actions_history_error(exc)
 
         if not runs:
