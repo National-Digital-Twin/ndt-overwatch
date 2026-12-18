@@ -1,2 +1,6 @@
 # One repository name per line. Blank lines and comment lines are ignored.
 .github
+dpn-integration-playbook
+DSI-Diagrams
+ia-node-access-front-end
+ndtp-application-continuous-delivery
